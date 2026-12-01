@@ -9,7 +9,7 @@ export type LigneAjout = {
 
 export type PropositionAjout = { produits: LigneAjout[]; remarques: string[] };
 
-const CATEGORIES_VALIDES = ['Vin', 'Alimentaire', 'Entretien', 'Général'];
+const MAX_CATEGORIE = 40;
 
 export function lireAjout(valeur: unknown): PropositionAjout | null {
   if (typeof valeur !== 'object' || valeur === null) return null;
@@ -22,13 +22,14 @@ export function lireAjout(valeur: unknown): PropositionAjout | null {
     const designation = typeof l.designation === 'string' ? l.designation.trim().slice(0, 200) : '';
     const prix = typeof l.prix_unitaire === 'number' ? l.prix_unitaire : NaN;
     if (designation === '' || !Number.isFinite(prix) || prix < 0 || prix > 100_000_000) continue;
-    const categorie =
-      typeof l.categorie === 'string' && CATEGORIES_VALIDES.includes(l.categorie) ? l.categorie : 'Général';
+    // La catégorie est libre (comme dans le formulaire Produits) ; « Autre » si elle est vide.
+    const categorieBrute =
+      typeof l.categorie === 'string' ? l.categorie.trim().replace(/\s+/g, ' ').slice(0, MAX_CATEGORIE) : '';
     produits.push({
       designation,
       unite: typeof l.unite === 'string' && l.unite.trim() !== '' ? l.unite.trim().slice(0, 30) : null,
       prix_unitaire: prix,
-      categorie,
+      categorie: categorieBrute !== '' ? categorieBrute : 'Autre',
       existe_deja: l.existe_deja === true,
       produit_existant: typeof l.produit_existant === 'string' ? l.produit_existant : null,
     });

@@ -21,7 +21,17 @@ type Product = {
   categorie: string | null;
 };
 
-const categories = ['Vin', 'Alimentaire', 'Entretien', 'Général'] as const;
+// Catégories fixes + « Autre » : avec « Autre », l'utilisateur écrit lui-même le type de produit.
+const AUTRE = 'Autre';
+const categoriesFixes: readonly string[] = ['Vin', 'Alimentaire', 'Entretien'];
+const categories = [...categoriesFixes, AUTRE];
+const MAX_CATEGORIE = 40;
+
+// Compare sans tenir compte des accents ni des majuscules.
+const normaliser = (s: string) =>
+  s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+const formVide = { designation: '', unite: '', prix_unitaire: 0, categorie: AUTRE, categorieAutre: '' };
 
 export default function Produits() {
   const { user } = useAuth();
@@ -29,7 +39,7 @@ export default function Produits() {
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
   const [search, setSearch] = useState('');
-  const [form, setForm] = useState({ designation: '', unite: '', prix_unitaire: 0, categorie: 'Général' });
+  const [form, setForm] = useState(formVide);
 
   const [userId, setUserId] = useState<string | null>(null);
 
@@ -53,15 +63,39 @@ export default function Produits() {
 
   const filtered = products.filter(p => p.designation.toLowerCase().includes(search.toLowerCase()));
 
-  const reset = () => { setForm({ designation: '', unite: '', prix_unitaire: 0, categorie: 'Général' }); setEditing(null); };
+  // Types déjà saisis via « Autre » : proposés en suggestion pour garder une orthographe unique.
+  const categoriesPerso = Array.from(
+    new Set(
+      products
+        .map(p => (p.categorie ?? '').trim())
+        .filter(c => c !== '' && c !== 'Général' && c !== AUTRE && !categoriesFixes.includes(c)),
+    ),
+  ).sort((a, b) => a.localeCompare(b, 'fr'));
+
+  // Catégorie à enregistrer.
+  const categorieFinale = (): string => {
+    if (form.categorie !== AUTRE) return form.categorie;
+    const saisie = form.categorieAutre.trim().replace(/\s+/g, ' ').slice(0, MAX_CATEGORIE);
+    if (saisie === '') return AUTRE;
+    const cle = normaliser(saisie);
+    const connue = [...categoriesFixes, AUTRE, ...categoriesPerso].find(c => normaliser(c) === cle);
+    return connue ?? saisie;
+  };
+
+  const reset = () => { setForm(formVide); setEditing(null); };
   const openNew = () => { reset(); setOpen(true); };
   const openEdit = (p: Product) => {
     setEditing(p);
+    const cat = (p.categorie ?? '').trim();
+    const fixe = categoriesFixes.includes(cat);
+    // Les anciens produits « Général » s'ouvrent sur « Autre » ; un type personnalisé est repris dans le champ.
+    const personnalise = !fixe && cat !== '' && cat !== 'Général' && cat !== AUTRE;
     setForm({
       designation: p.designation,
       unite: p.unite || '',
       prix_unitaire: p.prix_unitaire,
-      categorie: p.categorie || 'Général',
+      categorie: fixe ? cat : AUTRE,
+      categorieAutre: personnalise ? cat : '',
     });
     setOpen(true);
   };
@@ -75,7 +109,7 @@ export default function Produits() {
         designation: form.designation,
         unite: form.unite || null,
         prix_unitaire: Number(form.prix_unitaire),
-        categorie: form.categorie || 'Général',
+        categorie: categorieFinale(),
         user_id: userId,
       };
 
@@ -196,6 +230,23 @@ export default function Produits() {
                     {categories.map(categorie => <SelectItem key={categorie} value={categorie} className="hover:bg-blue-50">{categorie}</SelectItem>)}
                   </SelectContent>
                 </Select>
+                {form.categorie === AUTRE && (
+                  <div className="mt-3">
+                    <Label className="text-black font-semibold">Type de produit</Label>
+                    <Input
+                      value={form.categorieAutre}
+                      onChange={e => setForm({ ...form, categorieAutre: e.target.value })}
+                      maxLength={MAX_CATEGORIE}
+                      list="categories-perso"
+                      placeholder="Ex. : Boisson, Cosmétique, Quincaillerie..."
+                      className="border-blue-200 focus-visible:ring-blue-600 text-black"
+                    />
+                    <datalist id="categories-perso">
+                      {categoriesPerso.map(c => <option key={c} value={c} />)}
+                    </datalist>
+                    
+                  </div>
+                )}
               </div>
               <DialogFooter>
                 <Button type="button" variant="outline" onClick={() => setOpen(false)} className="border-blue-300 text-black hover:bg-blue-50 rounded-full font-semibold">Annuler</Button>
