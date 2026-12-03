@@ -214,7 +214,7 @@ export default function Produits() {
         </Card>
 
         <Dialog open={open} onOpenChange={(o) => { if (!o) reset(); setOpen(o); }}>
-          <DialogContent className="border-blue-100 bg-white text-black">
+          <DialogContent className="border-blue-100 bg-white text-black max-h-[90vh] overflow-y-auto">
             <DialogHeader><DialogTitle className="text-black font-bold">{editing ? 'Modifier le produit' : 'Nouveau produit'}</DialogTitle></DialogHeader>
             <form onSubmit={submit} className="space-y-4">
               <div><Label className="text-black font-semibold">Designation *</Label><Input value={form.designation} onChange={e => setForm({ ...form, designation: e.target.value })} required className="border-blue-200 focus-visible:ring-blue-600 text-black" /></div>
@@ -248,7 +248,7 @@ export default function Produits() {
                   </div>
                 )}
               </div>
-              <DialogFooter>
+              <DialogFooter className="gap-3 sm:gap-0 pt-2">
                 <Button type="button" variant="outline" onClick={() => setOpen(false)} className="border-blue-300 text-black hover:bg-blue-50 rounded-full font-semibold">Annuler</Button>
                 <Button type="submit" className="bg-blue-600 hover:bg-blue-700 text-white rounded-full font-semibold">{editing ? 'Mettre a jour' : 'Creer'}</Button>
               </DialogFooter>
