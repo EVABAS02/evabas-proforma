@@ -3,6 +3,8 @@ import { useState, useEffect, useRef } from 'react';
 import { LazyMotion, domAnimation, m, useInView, animate } from 'framer-motion';
 import { Card } from '@/components/ui/card';
 import { Logo } from '@/components/Logo';
+import { SpotlightNavbar } from '@/components/ui/spotlight-navbar';
+import { LightLines } from '@/components/ui/light-lines';
 import { Users2, LayoutGrid, FileDown, Zap, Send, ClipboardList, MessageCircle, Star, Mail, Menu, X, ArrowRight } from 'lucide-react';
 
 const features = [
@@ -28,6 +30,13 @@ const advantagesLeft = [
 const advantagesRight = [
   { title: 'IMAGE PROFESSIONNELLE', desc: "Des documents élégants qui renforcent la crédibilité de votre entreprise." },
   { title: 'ACCESSIBLE PARTOUT', desc: "Utilisez l'application depuis n'importe quel appareil, à tout moment." },
+];
+
+// Éléments de la barre de navigation (le clic fait défiler vers la section qui porte cet identifiant).
+const NAV_ITEMS = [
+  { label: 'Accueil', href: '#accueil' },
+  { label: 'Fonctionnalités', href: '#fonctionnalites' },
+  { label: 'Avantages', href: '#avantages' },
 ];
 
 // Composant pour animer les chiffres
@@ -66,12 +75,10 @@ export default function Landing() {
             <Logo />
           </a>
 
-          {/* Navigation centrale */}
-          <nav className="hidden md:flex items-center bg-gray-50 border border-gray-200/60 rounded-full p-1.5 gap-1 shadow-xs">
-            <a href="#accueil" className="text-xs font-bold text-black bg-white rounded-full px-5 py-2 shadow-xs">Accueil</a>
-            <a href="#fonctionnalites" className="text-xs font-semibold text-gray-600 hover:text-blue-600 transition-colors px-5 py-2">Fonctionnalités</a>
-            <a href="#avantages" className="text-xs font-semibold text-gray-600 hover:text-blue-600 transition-colors px-5 py-2">Avantages</a>
-          </nav>
+          {/* Navigation centrale : barre à lumière, visible à partir de la taille tablette */}
+          <div className="hidden md:block">
+            <SpotlightNavbar items={NAV_ITEMS} />
+          </div>
 
           {/* Bouton de connexion à droite (Masqué sur mobile pour laisser place uniquement au hamburger) */}
           <div className="flex items-center gap-3">
@@ -105,6 +112,9 @@ export default function Landing() {
       <main>
         {/* HERO EN DÉGRADÉ BLEU ET TEXTES EN BLANC */}
         <section id="accueil" className="relative overflow-hidden bg-gradient-to-b from-blue-600 via-blue-500 to-blue-400 py-16 sm:py-24 text-white">
+          {/* Fond animé : traits de lumière, avec les couleurs de ton dégradé actuel */}
+          <LightLines gradientFrom="#2563EB" gradientTo="#60A5FA" />
+
           <div className="container px-4 sm:px-8 max-w-5xl mx-auto text-center relative z-10">
             <m.div
               initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.6 }}
@@ -149,7 +159,7 @@ export default function Landing() {
         </section>
 
         {/* FONCTIONNALITÉS SUR FOND BLANC PUR */}
-        <section id="fonctionnalites" className="py-12 sm:py-16 bg-white">
+        <section id="fonctionnalites" className="scroll-mt-20 py-12 sm:py-16 bg-white">
           <div className="container px-4 sm:px-8 max-w-7xl mx-auto">
             <div className="text-center max-w-2xl mx-auto mb-10">
               <span className="text-xs font-bold tracking-widest text-blue-600 uppercase mb-2 block">FONCTIONNALITÉS</span>
@@ -206,7 +216,7 @@ export default function Landing() {
         </section>
 
         {/* SECTION AVANTAGES SANS ICÔNES ET AVEC LIGNES DE CONNEXION */}
-        <section id="avantages" className="py-12 sm:py-16 bg-white border-t border-gray-100 relative overflow-hidden">
+        <section id="avantages" className="scroll-mt-20 py-12 sm:py-16 bg-white border-t border-gray-100 relative overflow-hidden">
           <div className="container px-4 sm:px-8 max-w-7xl mx-auto">
             <div className="text-center max-w-3xl mx-auto mb-12">
               <span className="text-xs font-bold tracking-widest text-blue-600 uppercase mb-2 block">AVANTAGES</span>
