@@ -4,10 +4,19 @@ import { withSupabase } from "@supabase/server";
 // ---------------------------------------------------------------------------
 // Assistant : une vraie boucle d'agent.
 // Comprendre -> appeler un outil -> lire le resultat -> (autre outil) -> reponse.
-// Les outils ne font que LIRE ou PREPARER : aucun n'ecrit dans la base. Ils s'executent
-// avec les droits de l'utilisateur connecte (regles RLS). Les chiffres sont toujours
-// calcules ici, jamais par l'IA. L'enregistrement d'une liste de produits est fait par
-// l'application, apres le clic de confirmation de l'utilisateur.
+//
+// POLITIQUE APPLIQUEE ICI
+//  1. Outils autorises : liste fermee (POLITIQUE_OUTILS). Un outil absent de la liste est
+//     invisible pour le modele et refuse s'il est appele.
+//  2. Donnees accessibles : celles de l'utilisateur connecte seulement (regles RLS), avec une
+//     liste de colonnes explicite pour les factures.
+//  3. Actions sensibles : aucun outil n'ecrit. Les ecritures (ajout de produits, facture) passent
+//     par un clic de l'utilisateur dans l'application, avec sa propre session.
+//  4. Journal : chaque appel traite est inscrit dans assistant_journal (sans texte ni image).
+//     Les refus (limites, outil interdit) sont ecrits dans les journaux de la fonction.
+//  5. Limites : par minute, par jour, en tokens par jour et en tokens par demande.
+//  Utilisateur non connecte : refuse (auth: "user"), l'assistant n'a aucun outil public.
+//  Utilisateur connecte : outils de lecture et de preparation, jamais d'outil d'ecriture direct.
 // ---------------------------------------------------------------------------
 
 const MODELES = ["gemini-3.1-flash-lite", "gemini-3.5-flash"];
@@ -26,6 +35,14 @@ const CATEGORIES_FIXES = ["Vin", "Alimentaire", "Entretien"];
 const MAX_CATEGORIE = 40;
 const MAX_AJOUTS = 20;
 const MAX_PRIX_PRODUIT = 100_000_000;
+
+// Limites par utilisateur (voir verifierLimites) et par demande.
+const LIMITES = { parMinute: 6, parJour: 60, tokensParJour: 300_000 };
+const MAX_TOKENS_PAR_DEMANDE = 60_000;
+
+// Colonnes de la table factures que l'assistant a le droit de lire (pas de telephone ni d'adresse).
+const FACTURE_COLONNES =
+  "id, numero, date_facture, statut, client_id, client_nom, client_ifu, montant_ht, montant_tva, montant_aib, montant_ttc, apply_tva";
 
 type Role = "user" | "assistant";
 type Message = { role: Role; text: string; avecImage: boolean };
@@ -63,6 +80,122 @@ type LigneAjout = {
   produit_existant: string | null;
 };
 type PropositionAjout = { produits: LigneAjout[]; remarques: string[] };
+
+// --------------------------- politique des outils ---------------------------
+
+// "lecture" : lit des donnees. "preparation" : prepare une proposition qui n'est PAS enregistree.
+// Il n'existe volontairement aucun niveau "ecriture" cote serveur.
+type Niveau = "lecture" | "preparation";
+type Regle = { niveau: Niveau; confirmation: "aucune" | "obligatoire"; donnees: string };
+
+const POLITIQUE_OUTILS: Record<string, Regle> = {
+  chercher_clients: { niveau: "lecture", confirmation: "aucune", donnees: "clients : id, nom" },
+  chercher_produits: {
+    niveau: "lecture",
+    confirmation: "aucune",
+    donnees: "produits : id, designation, unite, prix_unitaire, categorie",
+  },
+  lister_factures: {
+    niveau: "lecture",
+    confirmation: "aucune",
+    donnees: "factures : numero, date, client, montants, statut",
+  },
+  verifier_factures: {
+    niveau: "lecture",
+    confirmation: "aucune",
+    donnees: "factures et lignes : montants, TVA, client, IFU (controle seulement)",
+  },
+  classement_clients: { niveau: "lecture", confirmation: "aucune", donnees: "factures : client, montant" },
+  classement_produits: {
+    niveau: "lecture",
+    confirmation: "aucune",
+    donnees: "lignes de factures : designation, quantite, prix",
+  },
+  details_facture: { niveau: "lecture", confirmation: "aucune", donnees: "une facture et ses lignes" },
+  evolution_mensuelle: { niveau: "lecture", confirmation: "aucune", donnees: "factures : date, montant" },
+  preparer_proforma: {
+    niveau: "preparation",
+    confirmation: "obligatoire",
+    donnees: "clients et produits (lecture) ; brouillon non enregistre",
+  },
+  preparer_ajout_produits: {
+    niveau: "preparation",
+    confirmation: "obligatoire",
+    donnees: "produits (lecture) ; liste non enregistree, l'utilisateur confirme avec un bouton",
+  },
+};
+
+// Niveaux ouverts a un utilisateur connecte.
+const NIVEAUX_AUTORISES: Niveau[] = ["lecture", "preparation"];
+
+// --------------------------- journal et limites ----------------------------
+
+// deno-lint-ignore no-explicit-any
+type ClientSupabase = any;
+type NomFonction = "assistant" | "transcrire";
+type Limites = { parMinute: number; parJour: number; tokensParJour: number };
+type LigneJournal = {
+  fonction: NomFonction;
+  statut: "ok" | "erreur";
+  code_erreur?: string | null;
+  modele?: string | null;
+  tokens?: number;
+  outils?: string[];
+  outils_en_erreur?: number;
+  photo?: boolean;
+  duree_ms?: number;
+};
+
+// Renvoie un message a afficher si une limite est atteinte, sinon null.
+// Les lignes du journal sont celles de l'utilisateur connecte (regles RLS).
+async function verifierLimites(
+  supabase: ClientSupabase,
+  fonction: NomFonction,
+  limites: Limites,
+): Promise<string | null> {
+  const depuis = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+  const { data, error } = await supabase
+    .from("assistant_journal")
+    .select("tokens, cree_le")
+    .eq("fonction", fonction)
+    .gte("cree_le", depuis)
+    .limit(1000);
+  if (error) throw new Error("journal illisible");
+  const lignes = (data ?? []) as { tokens: number; cree_le: string }[];
+  const uneMinute = Date.now() - 60_000;
+  const parMinute = lignes.filter((l) => Date.parse(l.cree_le) >= uneMinute).length;
+  const tokens = lignes.reduce((s, l) => s + (Number(l.tokens) || 0), 0);
+  if (parMinute >= limites.parMinute) {
+    return "Trop de demandes en peu de temps. Patientez une minute, puis réessayez.";
+  }
+  if (lignes.length >= limites.parJour) {
+    return "Limite quotidienne atteinte pour l'assistant. Réessayez demain.";
+  }
+  if (tokens >= limites.tokensParJour) {
+    return "Limite de consommation quotidienne atteinte pour l'assistant. Réessayez demain.";
+  }
+  return null;
+}
+
+// Inscrit un appel traite dans le journal. Un echec d'ecriture ne bloque jamais la reponse.
+async function journaliser(supabase: ClientSupabase, l: LigneJournal) {
+  try {
+    const { error } = await supabase.from("assistant_journal").insert({
+      fonction: l.fonction,
+      statut: l.statut,
+      code_erreur: l.code_erreur ?? null,
+      modele: l.modele ?? null,
+      tokens: Math.max(0, Math.round(l.tokens ?? 0)),
+      outils: l.outils ?? [],
+      outils_en_erreur: l.outils_en_erreur ?? 0,
+      photo: l.photo ?? false,
+      duree_ms: Math.max(0, Math.round(l.duree_ms ?? 0)),
+    });
+    if (error) console.error("Journal non ecrit", error.message);
+  } catch (erreur) {
+    console.error("Journal non ecrit", String(erreur));
+  }
+}
 
 // --------------------------- petits utilitaires ----------------------------
 
@@ -309,6 +442,13 @@ const OUTILS_DECLARES = [
   },
 ];
 
+// Seuls les outils qui ont une regle ET un niveau autorise sont montres au modele.
+// Un nouvel outil sans regle dans POLITIQUE_OUTILS reste donc invisible (refus par defaut).
+const OUTILS_AUTORISES = OUTILS_DECLARES.filter((o) => {
+  const regle = POLITIQUE_OUTILS[o.name];
+  return regle !== undefined && NIVEAUX_AUTORISES.includes(regle.niveau);
+});
+
 function consigne(): string {
   return `Tu es l'assistant d'une application de factures proforma. Tu reponds en francais, de facon courte et claire.
 Date du jour : ${aujourdhui()} (fuseau du Benin).
@@ -353,7 +493,7 @@ async function appelerGemini(
             body: JSON.stringify({
               systemInstruction: { parts: [{ text: consigne() }] },
               contents,
-              tools: [{ functionDeclarations: OUTILS_DECLARES }],
+              tools: [{ functionDeclarations: OUTILS_AUTORISES }],
               generationConfig: { temperature: 0 },
             }),
             signal: AbortSignal.timeout(20000),
@@ -411,6 +551,19 @@ export default {
     const debutTotal = Date.now();
     const cle = Deno.env.get("GEMINI_API_KEY");
     if (!cle) return Response.json({ error: "Configuration manquante" }, { status: 500 });
+
+    // ---- limites de frequence et de cout, verifiees avant tout appel a l'IA ----
+    let refus: string | null = null;
+    try {
+      refus = await verifierLimites(ctx.supabase, "assistant", LIMITES);
+    } catch (erreur) {
+      console.error("Verification des limites impossible", String(erreur));
+      return Response.json({ error: "Service momentanément indisponible, réessayez" }, { status: 503 });
+    }
+    if (refus) {
+      console.warn(JSON.stringify({ evenement: "assistant_refuse", motif: "limite" }));
+      return Response.json({ error: refus }, { status: 429 });
+    }
 
     // ---- lecture et validation de la conversation ----
     let corps: Record<string, unknown> = {};
@@ -486,7 +639,7 @@ export default {
     const facturesPeriode = async (
       debut: string | null, fin: string | null, clientId: string | null, statut: string | null, max: number,
     ): Promise<Ligne[]> => {
-      let q = ctx.supabase.from("factures").select("*").order("date_facture", { ascending: false }).limit(max);
+      let q = ctx.supabase.from("factures").select(FACTURE_COLONNES).order("date_facture", { ascending: false }).limit(max);
       if (debut) q = q.gte("date_facture", debut);
       if (fin) q = q.lte("date_facture", fin);
       if (clientId) q = q.eq("client_id", clientId);
@@ -660,7 +813,7 @@ export default {
         const t = chaine(a.numero, 60).replace(/[%_,()\\]/g, "");
         if (t === "") return { erreur: "numero vide" };
         const { data, error } = await ctx.supabase
-          .from("factures").select("*").ilike("numero", `%${t}%`).order("date_facture", { ascending: false }).limit(5);
+          .from("factures").select(FACTURE_COLONNES).ilike("numero", `%${t}%`).order("date_facture", { ascending: false }).limit(5);
         if (error) throw new Error("lecture facture");
         const trouvees = (data ?? []) as Ligne[];
         if (trouvees.length === 0) return { trouvee: false };
@@ -910,12 +1063,31 @@ export default {
     for (let etape = 0; etape < MAX_ETAPES; etape++) {
       if (Date.now() - debutTotal > DELAI_TOTAL_MS) break;
       const r = await appelerGemini(contents, cle, modele, debutTotal + DELAI_TOTAL_MS);
-      if (!r) return Response.json({ error: "Service IA indisponible, réessayez" }, { status: 503 });
+      if (!r) {
+        await journaliser(ctx.supabase, {
+          fonction: "assistant",
+          statut: "erreur",
+          code_erreur: "ia_indisponible",
+          modele,
+          tokens,
+          outils: journalOutils.map((o) => o.outil),
+          outils_en_erreur: journalOutils.filter((o) => !o.ok).length,
+          photo,
+          duree_ms: Date.now() - debutTotal,
+        });
+        return Response.json({ error: "Service IA indisponible, réessayez" }, { status: 503 });
+      }
       modele = r.modele;
       tokens += r.reponse.tokens;
 
       if (r.reponse.appels.length === 0) {
         reponseFinale = r.reponse.texte;
+        break;
+      }
+
+      // Limite de cout par demande : on n'execute pas d'autre outil au-dela.
+      if (tokens > MAX_TOKENS_PAR_DEMANDE) {
+        console.warn(JSON.stringify({ evenement: "assistant_refuse", motif: "tokens_par_demande", tokens }));
         break;
       }
 
@@ -925,9 +1097,11 @@ export default {
         const debut = Date.now();
         let resultat: unknown;
         let ok = true;
+        const regle = POLITIQUE_OUTILS[appel.name];
         const fonction = outils[appel.name];
-        if (!fonction) {
-          resultat = { erreur: "outil inconnu" };
+        if (!regle || !fonction || !NIVEAUX_AUTORISES.includes(regle.niveau)) {
+          console.warn(JSON.stringify({ evenement: "outil_refuse", outil: appel.name }));
+          resultat = { erreur: "outil non autorise" };
           ok = false;
         } else {
           try {
@@ -966,11 +1140,24 @@ export default {
         : "Tous ces produits existent déjà dans votre catalogue : rien à ajouter.";
     }
 
+    let incomplet = false;
     if (reponseFinale === "") {
       reponseFinale = "Je n'ai pas pu terminer cette demande. Essayez de la reformuler plus simplement.";
+      incomplet = true;
     }
 
-    // Journal sans donnee personnelle : modele, etapes, outils, duree, tokens.
+    // Journal d'exploitation : aucun texte, aucune image, aucune donnee de facture.
+    await journaliser(ctx.supabase, {
+      fonction: "assistant",
+      statut: incomplet ? "erreur" : "ok",
+      code_erreur: incomplet ? "incomplet" : null,
+      modele,
+      tokens,
+      outils: journalOutils.map((o) => o.outil),
+      outils_en_erreur: journalOutils.filter((o) => !o.ok).length,
+      photo,
+      duree_ms: Date.now() - debutTotal,
+    });
     console.log(JSON.stringify({
       evenement: "assistant", modele, tokens, photo, outils: journalOutils, ms: Date.now() - debutTotal,
     }));
